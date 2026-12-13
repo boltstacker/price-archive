@@ -1,0 +1,66 @@
+name: prices
+on:
+  schedule:
+    - cron: "37 */2 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Force a collection run
+        type: boolean
+        required: false
+        default: false
+      first_install:
+        description: Confirm this is the first archive installation
+        type: boolean
+        required: false
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: prices
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: main
+      - name: Check due and prepare archive
+        id: due
+        env:
+          REMOTE: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+          FORCE: ${{ inputs.force == true && 'true' || 'false' }}
+          FIRST_INSTALL: ${{ inputs.first_install == true && 'true' || 'false' }}
+        run: |
+          mkdir archive
+          cd archive
+          due=$(sh ../main/desk_prices/archive.sh prepare "$REMOTE" "$FORCE" "$(date +%s)000" "$FIRST_INSTALL")
+          echo "due=$due" >> "$GITHUB_OUTPUT"
+      - name: Collect
+        if: steps.due.outputs.due == 'true'
+        working-directory: main
+        run: python3 -m desk_prices.collect --out ../archive --force --max-minutes 10
+      - name: Publish one run
+        if: steps.due.outputs.due == 'true'
+        run: |
+          cd archive
+          folder=$(git status --porcelain --untracked-files=all runs | sed -n 's#^?? \(runs/[^/]*/[^/]*/[^/]*/[^/]*\)/manifest.json$#\1#p')
+          test -n "$folder"
+          sh ../main/desk_prices/archive.sh publish "$folder"
+      - name: Check newest saved prices
+        if: steps.due.outputs.due == 'true'
+        working-directory: main
+        run: python3 -m desk_prices.freshness --out ../archive
+      - name: Report the save
+        if: steps.due.outputs.due == 'true'
+        env:
+          HEARTBEAT_URL: ${{ secrets.HEARTBEAT_URL }}
+        run: |
+          test -n "$HEARTBEAT_URL" || { echo "no heartbeat address set"; exit 0; }
+          curl -fsS -m 10 --retry 3 -o /dev/null "$HEARTBEAT_URL"
+      - name: Check archive
+        if: steps.due.outputs.due == 'true'
+        working-directory: main
+        run: python3 -m desk_prices.check --out ../archive
