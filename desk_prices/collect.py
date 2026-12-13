@@ -10,7 +10,6 @@ import io
 import json
 import math
 import random
-import re
 import signal
 import shutil
 import sys
@@ -19,11 +18,11 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
 from contextlib import contextmanager
 from pathlib import Path
 
 from desk_prices import load
+from desk_prices.load import decimal_value, valid_candle, valid_funding
 
 URL = "https://api.hyperliquid.xyz/info"
 CUTOFF = 1796774400000  # 2026-12-09 00:00:00 UTC
@@ -159,17 +158,6 @@ class Venue:
         raise RuntimeError(f"request failed after 4 tries: {type(error).__name__}: {error}")
 
 
-def decimal_value(value):
-    if not isinstance(value, str) or not re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?', value):
-        raise ValueError('expected decimal text')
-    try:
-        number = Decimal(value)
-        if not number.is_finite(): raise ValueError('non-finite decimal')
-        return number
-    except InvalidOperation as exc:
-        raise ValueError('invalid decimal') from exc
-
-
 def market_snapshot(venue):
     def snapshot(dex):
         last = None
@@ -221,34 +209,6 @@ def market_snapshot(venue):
                 "growthMode": asset.get("growthMode", ""), "deployerFeeScale": asset.get("deployerFeeScale", ""),
                 "lastFeeScaleChangeTime": asset.get("lastFeeScaleChangeTime", ""), "raw": json.dumps(raw, sort_keys=True, separators=(",", ":"))})
     return all_rows, mismatch
-
-
-def valid_candle(row, market, interval):
-    try:
-        t, end, n = row["t"], row["T"], row["n"]
-        if row.get("s") != market or row.get("i") != interval: return False, "market or interval mismatch"
-        if type(t) is not int or type(end) is not int or type(n) is not int or n < 0: return False, "bad integer field"
-        step = HOUR if interval == "1h" else MINUTE
-        if t % step or end - t != step - 1: return False, "misaligned or wrong end time"
-        o, h, l, c, v = (decimal_value(row[k]) for k in ("o", "h", "l", "c", "v"))
-        if t < CUTOFF or min(o, h, l, c) <= 0 or v < 0: return False, "non-finite or invalid price/volume"
-        if h < max(o, c) or l > min(o, c) or h < l: return False, "invalid candle bounds"
-        return True, ""
-    except (KeyError, TypeError, ValueError):
-        return False, "malformed candle"
-
-
-def valid_funding(row, market):
-    try:
-        raw_time = row["time"]
-        if type(raw_time) is not int or raw_time < CUTOFF: return False, "invalid funding timestamp"
-        decimal_value(row["fundingRate"])
-        if row.get("coin") != market: return False, "market or rate invalid"
-        hour = raw_time // HOUR * HOUR
-        if raw_time - hour > 60_000: return False, "funding timestamp outside first minute of hour"
-        return True, hour
-    except (KeyError, TypeError, ValueError):
-        return False, "malformed funding"
 
 
 def gzip_csv(path, fields, rows, deadline=None):

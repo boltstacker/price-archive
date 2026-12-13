@@ -4,7 +4,9 @@ import csv
 import gzip
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 CUTOFF = 1796774400000
@@ -112,9 +114,47 @@ def overdue_hours(out, now_ms):
     return None if newest is None else max(0, (int(now_ms) - newest) // 3_600_000)
 
 
+def decimal_value(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?', value):
+        raise ValueError('expected decimal text')
+    try:
+        number = Decimal(value)
+        if not number.is_finite(): raise ValueError('non-finite decimal')
+        return number
+    except InvalidOperation as exc:
+        raise ValueError('invalid decimal') from exc
+
+
+def valid_candle(row, market, interval):
+    try:
+        t, end, n = row["t"], row["T"], row["n"]
+        if row.get("s") != market or row.get("i") != interval: return False, "market or interval mismatch"
+        if type(t) is not int or type(end) is not int or type(n) is not int or n < 0: return False, "bad integer field"
+        step = HOUR if interval == "1h" else MINUTE
+        if t % step or end - t != step - 1: return False, "misaligned or wrong end time"
+        o, h, l, c, v = (decimal_value(row[k]) for k in ("o", "h", "l", "c", "v"))
+        if t < CUTOFF or min(o, h, l, c) <= 0 or v < 0: return False, "non-finite or invalid price/volume"
+        if h < max(o, c) or l > min(o, c) or h < l: return False, "invalid candle bounds"
+        return True, ""
+    except (KeyError, TypeError, ValueError):
+        return False, "malformed candle"
+
+
+def valid_funding(row, market):
+    try:
+        raw_time = row["time"]
+        if type(raw_time) is not int or raw_time < CUTOFF: return False, "invalid funding timestamp"
+        decimal_value(row["fundingRate"])
+        if row.get("coin") != market: return False, "market or rate invalid"
+        hour = raw_time // HOUR * HOUR
+        if raw_time - hour > 60_000: return False, "funding timestamp outside first minute of hour"
+        return True, hour
+    except (KeyError, TypeError, ValueError):
+        return False, "malformed funding"
+
+
 def validate_row(kind, row):
     """Revalidate the original venue values after CSV decoding."""
-    from desk_prices.collect import decimal_value, valid_candle, valid_funding
     try:
         if kind == 'markets':
             stamp = parse_time(row['time'])
