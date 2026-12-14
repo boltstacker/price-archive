@@ -625,6 +625,21 @@ def test_compression_deadline_aborts_atomic_write(tmp_path, monkeypatch):
     assert not load.run_dirs(tmp_path)
 
 
+def test_rows_lost_to_a_timed_out_save_are_not_answered_and_are_asked_for_again(tmp_path, monkeypatch):
+    now = collect.CUTOFF + 4 * collect.HOUR
+    original = collect.gzip_csv
+    def once(*args, **kwargs):
+        monkeypatch.setattr(collect, 'gzip_csv', original)
+        raise collect.DeadlineExceeded()
+    monkeypatch.setattr(collect, 'gzip_csv', once)
+    run(tmp_path, now)
+    lost = manifest(tmp_path)
+    assert lost['status'] == 'partial' and not any(item['answered'] or item['stored'] for item in lost['series'].values())
+    run(tmp_path, now + collect.MINUTE)
+    saved = manifest(tmp_path)['series']['candles_1h:BTC']
+    assert saved['stored'] == saved['answered'] and saved['stored'][0]['from'] == collect.CUTOFF
+
+
 def test_empty_archive_concurrent_first_publication_returns_empty(tmp_path, monkeypatch):
     now = collect.CUTOFF + 4 * collect.HOUR
     original = load.manifests

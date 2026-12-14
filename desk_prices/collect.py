@@ -430,7 +430,8 @@ def collect(out: Path, max_minutes=10, venue=None, fake_now=None, process_start=
             manifest['stored_anything'] = False
             manifest['last_stored_started_ms'] = chain[-1][1].get('last_stored_started_ms') if chain else None
             manifest['errors'].setdefault('archive', []).append('time limit reached while writing')
-            for item in series.values(): item['stored'] = []
+            # Nothing was saved, so nothing counts as answered: a reader must not take lost rows for rows the venue never had.
+            for item in series.values(): item.update(stored=[], answered=[], pending=[])
             manifest['files'] = {}
             write_files({kind: [] for kind in SCHEMA}, deadline)
         destination.parent.mkdir(parents=True, exist_ok=True)
